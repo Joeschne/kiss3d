@@ -29,6 +29,7 @@ name = "kiss3d"
 path = "src/lib.rs"
 
 [features]
+any_thread = []
 egui = ["dep:egui", "dep:egui-wgpu"]
 recording = ["dep:ffmpeg-the-third"]
 parry = ["dep:parry3d"]

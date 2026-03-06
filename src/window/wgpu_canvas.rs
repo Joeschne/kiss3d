@@ -1,5 +1,11 @@
 //! Unified wgpu-based canvas for both native and web platforms.
 
+#[cfg(all(feature = "any_thread", target_os = "macos"))]
+compile_error!(
+    "The `any_thread` feature is not supported on macOS. \
+     macOS requires the event loop to run on the main thread (an OS-level restriction)."
+);
+
 use std::cell::RefCell;
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
@@ -130,6 +136,38 @@ fn select_surface_format(surface_caps: &wgpu::SurfaceCapabilities) -> wgpu::Text
         .unwrap_or(surface_caps.formats[0])
 }
 
+/// Create the winit event loop.
+///
+/// When the `any_thread` feature is enabled, the event loop is allowed to be
+/// created off the main thread on platforms that support it (Linux, Windows).
+/// **macOS does not support this** — the event loop must always run on the main
+/// thread there. Enable `any_thread` only if you are sure your targets allow it.
+#[cfg(not(target_arch = "wasm32"))]
+fn create_event_loop() -> EventLoop<()> {
+    #[cfg(feature = "any_thread")]
+    {
+        // On Linux, import one of the X11/Wayland traits — both set the same
+        // backend-agnostic `any_thread` field on EventLoopBuilder.
+        #[cfg(target_os = "windows")]
+        use winit::platform::windows::EventLoopBuilderExtWindows as _;
+        #[cfg(target_os = "linux")]
+        use winit::platform::x11::EventLoopBuilderExtX11 as _;
+
+        #[allow(deprecated)] // EventLoop::builder() uses deprecated EventLoopBuilder in 0.30
+        let mut builder = EventLoop::builder();
+
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        builder.with_any_thread(true);
+
+        builder.build().expect("Failed to create event loop")
+    }
+
+    #[cfg(not(feature = "any_thread"))]
+    {
+        EventLoop::new().expect("Failed to create event loop")
+    }
+}
+
 impl WgpuCanvas {
     /// Opens a new window and initializes the wgpu context.
     pub async fn open(
@@ -157,7 +195,7 @@ impl WgpuCanvas {
             EVENT_LOOP.with(|event_loop_cell| {
                 let mut event_loop_opt = event_loop_cell.borrow_mut();
                 if event_loop_opt.is_none() {
-                    *event_loop_opt = Some(EventLoop::new().expect("Failed to create event loop"));
+                    *event_loop_opt = Some(create_event_loop());
                 }
                 let event_loop = event_loop_opt.as_ref().unwrap();
                 #[allow(deprecated)]
