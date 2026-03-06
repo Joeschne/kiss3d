@@ -87,6 +87,49 @@ pub struct WgpuCanvas {
     _event_closures: Vec<wasm_bindgen::JsValue>,
 }
 
+/// Select the best surface texture format from the advertised capabilities.
+///
+/// Prefers well-supported 8-bit non-sRGB formats (`Bgra8Unorm`, `Rgba8Unorm`) first
+/// because kiss3d performs manual gamma correction in shaders (required for WebGL2
+/// compatibility where sRGB framebuffers are often unavailable). Falls back to 8-bit
+/// sRGB, then to the first non-sRGB format, and finally to whatever the surface offers.
+///
+/// This avoids accidentally picking exotic formats like `Rgba16Unorm` that may
+/// require optional device features (e.g. `TEXTURE_FORMAT_16BIT_NORM`) and fail
+/// on some backends.
+fn select_surface_format(surface_caps: &wgpu::SurfaceCapabilities) -> wgpu::TextureFormat {
+    surface_caps
+        .formats
+        .iter()
+        .copied()
+        // 1) Prefer non-sRGB 8-bit — we do our own gamma correction.
+        .find(|f| {
+            matches!(
+                f,
+                wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm
+            )
+        })
+        // 2) Fall back to sRGB 8-bit if no linear 8-bit is available.
+        .or_else(|| {
+            surface_caps.formats.iter().copied().find(|f| {
+                matches!(
+                    f,
+                    wgpu::TextureFormat::Bgra8UnormSrgb | wgpu::TextureFormat::Rgba8UnormSrgb
+                )
+            })
+        })
+        // 3) Any remaining non-sRGB format.
+        .or_else(|| {
+            surface_caps
+                .formats
+                .iter()
+                .copied()
+                .find(|f| !f.is_srgb())
+        })
+        // 4) Whatever the driver gave us.
+        .unwrap_or(surface_caps.formats[0])
+}
+
 impl WgpuCanvas {
     /// Opens a new window and initializes the wgpu context.
     pub async fn open(
@@ -209,12 +252,7 @@ impl WgpuCanvas {
 
             // Configure surface with existing device
             let surface_caps = surface.get_capabilities(&ctxt.adapter);
-            let surface_format = surface_caps
-                .formats
-                .iter()
-                .find(|f| !f.is_srgb())
-                .copied()
-                .unwrap_or(surface_caps.formats[0]);
+            let surface_format = select_surface_format(&surface_caps);
 
             (surface, surface_format)
         } else {
@@ -263,12 +301,7 @@ impl WgpuCanvas {
             // WebGL2 often doesn't support sRGB framebuffers, so we do manual gamma correction
             // in shaders instead. This ensures colors look the same on native and web.
             let surface_caps = surface.get_capabilities(&adapter);
-            let surface_format = surface_caps
-                .formats
-                .iter()
-                .find(|f| !f.is_srgb())
-                .copied()
-                .unwrap_or(surface_caps.formats[0]);
+            let surface_format = select_surface_format(&surface_caps);
 
             // Initialize the global context (only for first window)
             Context::init(instance, device, queue, adapter, surface_format);
